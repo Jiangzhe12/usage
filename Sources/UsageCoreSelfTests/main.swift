@@ -59,9 +59,34 @@ func fixtureURL(_ name: String) -> URL {
         .appendingPathComponent(name)
 }
 
+func runLogDiscoveryTests() -> Bool {
+    do {
+        var passed = true
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let nested = root.appendingPathComponent("projects/example/session")
+        try FileManager.default.createDirectory(at: nested, withIntermediateDirectories: true)
+        let log = nested.appendingPathComponent("transcript.jsonl")
+        try "{}\n".write(to: log, atomically: true, encoding: .utf8)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let files = try LogDiscovery().jsonlFiles(in: root)
+        passed = expectEqual(files.map { $0.resolvingSymlinksInPath() }, [log.resolvingSymlinksInPath()], "discovery finds JSONL files recursively") && passed
+
+        let missing = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let missingFiles = try LogDiscovery().jsonlFiles(in: missing)
+        passed = expectEqual(missingFiles, [], "discovery returns empty list for missing directory") && passed
+
+        return passed
+    } catch {
+        FileHandle.standardError.write(Data("FAIL: discovery test threw error \(error)\n".utf8))
+        return false
+    }
+}
+
 let results = [
     runUsageEventTests(),
-    runClaudeLogParserTests()
+    runClaudeLogParserTests(),
+    runLogDiscoveryTests()
 ]
 
 if results.allSatisfy({ $0 }) {
