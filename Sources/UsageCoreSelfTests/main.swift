@@ -25,8 +25,43 @@ func runUsageEventTests() -> Bool {
     return expectEqual(event.totalTokens, 100, "total tokens includes all token kinds")
 }
 
+func runClaudeLogParserTests() -> Bool {
+    do {
+        let url = fixtureURL("SampleClaudeLog.jsonl")
+        let result = try ClaudeLogParser().parseFile(at: url)
+        var passed = true
+
+        passed = expectEqual(result.events.count, 2, "parser returns assistant usage events") && passed
+        passed = expectEqual(result.events[0].model, "claude-sonnet-4-20250514", "parser reads first model") && passed
+        passed = expectEqual(result.events[0].inputTokens, 100, "parser reads input tokens") && passed
+        passed = expectEqual(result.events[0].outputTokens, 50, "parser reads output tokens") && passed
+        passed = expectEqual(result.events[0].cacheCreationInputTokens, 25, "parser reads cache creation tokens") && passed
+        passed = expectEqual(result.events[0].cacheReadInputTokens, 10, "parser reads cache read tokens") && passed
+        passed = expectEqual(result.events[0].totalTokens, 185, "parser totals all first event tokens") && passed
+        passed = expectEqual(result.events[1].totalTokens, 300, "parser totals second event tokens") && passed
+
+        if result.warningCount < 2 {
+            FileHandle.standardError.write(Data("FAIL: parser reports malformed or tokenless rows. Expected at least 2 warnings, got \(result.warningCount)\n".utf8))
+            passed = false
+        }
+
+        return passed
+    } catch {
+        FileHandle.standardError.write(Data("FAIL: parser threw error \(error)\n".utf8))
+        return false
+    }
+}
+
+func fixtureURL(_ name: String) -> URL {
+    URL(fileURLWithPath: #filePath)
+        .deletingLastPathComponent()
+        .appendingPathComponent("Fixtures")
+        .appendingPathComponent(name)
+}
+
 let results = [
-    runUsageEventTests()
+    runUsageEventTests(),
+    runClaudeLogParserTests()
 ]
 
 if results.allSatisfy({ $0 }) {

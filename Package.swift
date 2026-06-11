@@ -19,7 +19,10 @@ let package = Package(
         ),
         .executableTarget(
             name: "UsageCoreSelfTests",
-            dependencies: ["UsageCore"]
+            dependencies: ["UsageCore"],
+            resources: [
+                .copy("Fixtures")
+            ]
         )
     ]
 )
