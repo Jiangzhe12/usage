@@ -28,6 +28,10 @@ struct SettingsView: View {
                 ),
                 format: .number
             )
+
+            Button("Save") {
+                state.saveConfigAndRefresh()
+            }
         }
         .padding()
         .frame(width: 420)

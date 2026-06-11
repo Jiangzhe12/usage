@@ -7,10 +7,12 @@ final class AppState: ObservableObject {
     @Published var snapshot: UsageSnapshot?
     @Published var errorMessage: String?
 
+    private let configStore: ConfigStore
     private let service = UsageService()
 
-    init(config: UsageConfig = .defaults()) {
-        self.config = config
+    init(config: UsageConfig? = nil, configStore: ConfigStore = ConfigStore()) {
+        self.configStore = configStore
+        self.config = config ?? configStore.load()
     }
 
     func refresh() {
@@ -37,5 +39,10 @@ final class AppState: ObservableObject {
             )
             errorMessage = error.localizedDescription
         }
+    }
+
+    func saveConfigAndRefresh() {
+        configStore.save(config)
+        refresh()
     }
 }
