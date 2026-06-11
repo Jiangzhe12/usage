@@ -27,7 +27,7 @@ Out of scope for the first version:
 
 ## Recommended Approach
 
-Use a SwiftUI native macOS app with `MenuBarExtra`.
+Use a SwiftUI native macOS app. In an Xcode project this can use `MenuBarExtra`; in this repository, the first implementation should use a Swift Package executable with `NSStatusItem` and a SwiftUI popover so it can build with the installed Command Line Tools.
 
 This gives the closest fit for the requested experience: a persistent menu bar control with a native popover, local file access, lightweight background refresh, and simple packaging for personal use. The project will keep usage parsing and aggregation separate from UI code so log format changes can be handled without rewriting the app shell.
 
