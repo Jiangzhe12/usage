@@ -83,10 +83,72 @@ func runLogDiscoveryTests() -> Bool {
     }
 }
 
+func runUsageAggregatorTests() -> Bool {
+    let formatter = ISO8601DateFormatter()
+    guard let now = formatter.date(from: "2026-06-11T12:00:00Z") else {
+        FileHandle.standardError.write(Data("FAIL: test fixture date could not be parsed\n".utf8))
+        return false
+    }
+
+    let config = UsageConfig(
+        logDirectory: URL(fileURLWithPath: "/tmp/unused"),
+        sessionTokenLimit: 1_000,
+        weeklyTokenLimit: 10_000,
+        weeklyResetWeekday: 2,
+        weeklyResetHour: 0,
+        refreshIntervalSeconds: 60
+    )
+
+    let events = [
+        usageEvent("2026-06-11T11:00:00Z", total: 100),
+        usageEvent("2026-06-11T08:00:00Z", total: 200),
+        usageEvent("2026-06-11T06:30:00Z", total: 300),
+        usageEvent("2026-06-10T12:00:00Z", total: 400)
+    ]
+
+    let snapshot = UsageAggregator().snapshot(events: events, config: config, now: now, warningCount: 0)
+    var passed = true
+    passed = expectEqual(snapshot.session.totalTokens, 300, "aggregator totals session window") && passed
+    passed = expectEqual(snapshot.weekly.totalTokens, 1_000, "aggregator totals current week") && passed
+    passed = expectEqual(snapshot.session.percent, 30, "aggregator calculates session percent") && passed
+    passed = expectEqual(snapshot.weekly.percent, 10, "aggregator calculates weekly percent") && passed
+
+    let overLimitConfig = UsageConfig(
+        logDirectory: URL(fileURLWithPath: "/tmp/unused"),
+        sessionTokenLimit: 100,
+        weeklyTokenLimit: 100,
+        weeklyResetWeekday: 2,
+        weeklyResetHour: 0,
+        refreshIntervalSeconds: 60
+    )
+    let overLimitSnapshot = UsageAggregator().snapshot(
+        events: [usageEvent("2026-06-11T11:00:00Z", total: 250)],
+        config: overLimitConfig,
+        now: now,
+        warningCount: 0
+    )
+    passed = expectEqual(overLimitSnapshot.session.percent, 250, "aggregator allows over-limit percent") && passed
+
+    return passed
+}
+
+func usageEvent(_ iso: String, total: Int) -> UsageEvent {
+    UsageEvent(
+        timestamp: ISO8601DateFormatter().date(from: iso)!,
+        model: "claude-sonnet-4-20250514",
+        inputTokens: total,
+        outputTokens: 0,
+        cacheCreationInputTokens: 0,
+        cacheReadInputTokens: 0,
+        sourcePath: "/tmp/sample.jsonl"
+    )
+}
+
 let results = [
     runUsageEventTests(),
     runClaudeLogParserTests(),
-    runLogDiscoveryTests()
+    runLogDiscoveryTests(),
+    runUsageAggregatorTests()
 ]
 
 if results.allSatisfy({ $0 }) {
