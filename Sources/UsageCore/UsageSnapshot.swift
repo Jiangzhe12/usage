@@ -35,9 +35,21 @@ public struct UsageBucket: Equatable, Sendable {
     public var limitTokens: Int
     public var percent: Int?
     public var resetAt: Date
+
+    public init(totalTokens: Int, limitTokens: Int, percent: Int?, resetAt: Date) {
+        self.totalTokens = totalTokens
+        self.limitTokens = limitTokens
+        self.percent = percent
+        self.resetAt = resetAt
+    }
 }
 
 public struct ModelUsage: Equatable, Sendable {
     public var model: String
     public var totalTokens: Int
+
+    public init(model: String, totalTokens: Int) {
+        self.model = model
+        self.totalTokens = totalTokens
+    }
 }
