@@ -144,11 +144,56 @@ func usageEvent(_ iso: String, total: Int) -> UsageEvent {
     )
 }
 
+func runUsageServiceTests() -> Bool {
+    do {
+        var passed = true
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        try FileManager.default.copyItem(
+            at: fixtureURL("SampleClaudeLog.jsonl"),
+            to: root.appendingPathComponent("sample.jsonl")
+        )
+
+        let config = UsageConfig(
+            logDirectory: root,
+            sessionTokenLimit: 1_000,
+            weeklyTokenLimit: 10_000,
+            weeklyResetWeekday: 2,
+            weeklyResetHour: 0,
+            refreshIntervalSeconds: 60
+        )
+        let now = ISO8601DateFormatter().date(from: "2026-06-11T12:00:00Z")!
+        let snapshot = try UsageService().snapshot(config: config, now: now)
+
+        passed = expectEqual(snapshot.weekly.totalTokens, 485, "service builds weekly total from discovered logs") && passed
+        passed = expectEqual(snapshot.weekly.percent, 5, "service builds weekly percent from discovered logs") && passed
+
+        let missingConfig = UsageConfig(
+            logDirectory: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString),
+            sessionTokenLimit: 1_000,
+            weeklyTokenLimit: 10_000,
+            weeklyResetWeekday: 2,
+            weeklyResetHour: 0,
+            refreshIntervalSeconds: 60
+        )
+        let missingSnapshot = try UsageService().snapshot(config: missingConfig, now: now)
+        passed = expectEqual(missingSnapshot.status, .noLogsFound, "service reports missing logs") && passed
+
+        return passed
+    } catch {
+        FileHandle.standardError.write(Data("FAIL: service test threw error \(error)\n".utf8))
+        return false
+    }
+}
+
 let results = [
     runUsageEventTests(),
     runClaudeLogParserTests(),
     runLogDiscoveryTests(),
-    runUsageAggregatorTests()
+    runUsageAggregatorTests(),
+    runUsageServiceTests()
 ]
 
 if results.allSatisfy({ $0 }) {
