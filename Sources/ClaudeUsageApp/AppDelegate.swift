@@ -1,55 +1,63 @@
 import AppKit
-import SwiftUI
+import Combine
+import UsageCore
 
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private var statusItem: NSStatusItem?
-    private let popover = NSPopover()
     private let state = AppState()
     private var timer: Timer?
+    private var cancellables: Set<AnyCancellable> = []
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApplication.shared.setActivationPolicy(.accessory)
         configureStatusItem()
-        configurePopover()
-        refreshAndRender()
+        observeState()
+        refreshUsage()
         startRefreshTimer()
     }
 
     private func configureStatusItem() {
-        let item = NSStatusBar.system.statusItem(withLength: 64)
-        item.button?.target = self
-        item.button?.action = #selector(togglePopover)
+        let image = StatusBarIconRenderer.image(usage: state.usage, isRefreshing: state.isRefreshing)
+        let item = NSStatusBar.system.statusItem(withLength: image.size.width)
+        item.button?.image = image
+        item.button?.toolTip = "Claude 5-hour usage"
         statusItem = item
     }
 
-    private func configurePopover() {
-        popover.behavior = .transient
-        popover.contentSize = NSSize(width: 430, height: 420)
-        popover.contentViewController = NSHostingController(rootView: UsagePopoverView(state: state))
-    }
-
     private func startRefreshTimer() {
-        timer = Timer.scheduledTimer(withTimeInterval: state.config.refreshIntervalSeconds, repeats: true) { [weak self] _ in
+        timer = Timer.scheduledTimer(withTimeInterval: 30, repeats: true) { [weak self] _ in
             Task { @MainActor [weak self] in
-                self?.refreshAndRender()
+                self?.refreshUsage()
             }
         }
+        timer?.tolerance = 5
     }
 
-    private func refreshAndRender() {
+    private func observeState() {
+        Publishers.CombineLatest(state.$usage, state.$isRefreshing)
+            .receive(on: RunLoop.main)
+            .sink { [weak self] usage, isRefreshing in
+                let image = StatusBarIconRenderer.image(usage: usage, isRefreshing: isRefreshing)
+                self?.statusItem?.length = image.size.width
+                self?.statusItem?.button?.image = image
+                self?.statusItem?.button?.toolTip = Self.tooltipText(usage: usage, errorMessage: self?.state.errorMessage)
+            }
+            .store(in: &cancellables)
+    }
+
+    private func refreshUsage() {
         state.refresh()
-        statusItem?.button?.image = StatusBarIconRenderer.image(snapshot: state.snapshot)
     }
 
-    @objc private func togglePopover() {
-        guard let button = statusItem?.button else { return }
-
-        if popover.isShown {
-            popover.performClose(nil)
-        } else {
-            refreshAndRender()
-            popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
+    private static func tooltipText(usage: OfficialUsage, errorMessage: String?) -> String {
+        if let percent = usage.percent {
+            if let resetAt = usage.resetAt {
+                return "Claude 5-hour usage: \(percent)% - resets \(resetAt.formatted(date: .omitted, time: .shortened))"
+            }
+            return "Claude 5-hour usage: \(percent)%"
         }
+
+        return errorMessage ?? "Claude 5-hour usage unavailable"
     }
 }

@@ -188,12 +188,181 @@ func runUsageServiceTests() -> Bool {
     }
 }
 
+func runOfficialUsageParserTests() -> Bool {
+    let now = Date(timeIntervalSince1970: 1_000)
+    let resetAt = Date(timeIntervalSince1970: 2_000)
+    let headers: [AnyHashable: Any] = [
+        "anthropic-ratelimit-unified-5h-utilization": "0.492",
+        "anthropic-ratelimit-unified-5h-reset": "2000"
+    ]
+
+    var passed = true
+    let usage = OfficialUsageParser().parseRateLimitHeaders(headers, now: now)
+    passed = expectEqual(usage.percent, 49, "official parser converts 5h utilization header to percent") && passed
+    passed = expectEqual(usage.resetAt, resetAt, "official parser converts 5h reset header to date") && passed
+
+    let expired = OfficialUsageParser().parseRateLimitHeaders([
+        "anthropic-ratelimit-unified-5h-utilization": "0.9",
+        "anthropic-ratelimit-unified-5h-reset": "900"
+    ], now: now)
+    passed = expectEqual(expired.percent, 0, "official parser reports zero when 5h reset is in the past") && passed
+
+    let overLimit = OfficialUsageParser().parseRateLimitHeaders([
+        "anthropic-ratelimit-unified-5h-utilization": "1.04",
+        "anthropic-ratelimit-unified-5h-reset": "2000"
+    ], now: now)
+    passed = expectEqual(overLimit.percent, 104, "official parser preserves over-limit 5h utilization") && passed
+
+    let webJSON = """
+    {"five_hour":{"utilization":9,"resets_at":"1970-01-01T00:33:20.000Z"}}
+    """
+    if let data = webJSON.data(using: .utf8),
+       let webUsage = try? OfficialUsageParser().parseWebUsageJSON(data, now: now) {
+        passed = expectEqual(webUsage.percent, 9, "official parser reads claude.ai five_hour utilization") && passed
+        passed = expectEqual(webUsage.resetAt, resetAt, "official parser reads claude.ai five_hour reset") && passed
+    } else {
+        FileHandle.standardError.write(Data("FAIL: official parser could not parse web usage JSON\n".utf8))
+        passed = false
+    }
+
+    return passed
+}
+
+func runClaudeSessionKeyProviderTests() -> Bool {
+    do {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        try "  sk-ant-sid01-test-session-key  \n".write(
+            to: root.appendingPathComponent(".claude-session-key"),
+            atomically: true,
+            encoding: .utf8
+        )
+
+        let provider = ClaudeSessionKeyProvider(homeDirectory: root)
+        var passed = true
+        passed = expectEqual(provider.sessionKey(), "sk-ant-sid01-test-session-key", "session key provider reads trimmed home file") && passed
+
+        let nestedRoot = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let nestedClaudeDirectory = nestedRoot.appendingPathComponent(".claude")
+        try FileManager.default.createDirectory(at: nestedClaudeDirectory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: nestedRoot) }
+
+        try "nested-session-key".write(
+            to: nestedClaudeDirectory.appendingPathComponent(".claude-session-key"),
+            atomically: true,
+            encoding: .utf8
+        )
+        passed = expectEqual(
+            ClaudeSessionKeyProvider(homeDirectory: nestedRoot).sessionKey(),
+            "nested-session-key",
+            "session key provider reads nested fallback file"
+        ) && passed
+
+        return passed
+    } catch {
+        FileHandle.standardError.write(Data("FAIL: session key provider test threw error \(error)\n".utf8))
+        return false
+    }
+}
+
+func runClaudeCodeCredentialParserTests() -> Bool {
+    let futureExpiry = Date(timeIntervalSince1970: 2_000)
+    let json = """
+    {"claudeAiOauth":{"accessToken":"test-access-token","refreshToken":"test-refresh-token","expiresAt":2000,"scopes":["user:profile","user:inference"],"subscriptionType":"max"}}
+    """
+
+    var passed = true
+    let parser = ClaudeCodeCredentialParser()
+    passed = expectEqual(parser.accessToken(from: json), "test-access-token", "credential parser extracts access token") && passed
+    passed = expectEqual(parser.refreshToken(from: json), "test-refresh-token", "credential parser extracts refresh token") && passed
+    passed = expectEqual(parser.scopes(from: json), ["user:profile", "user:inference"], "credential parser extracts scopes") && passed
+    passed = expectEqual(parser.isExpired(json, now: Date(timeIntervalSince1970: 1_000)), false, "credential parser treats future expiry as valid") && passed
+    passed = expectEqual(parser.isExpired(json, now: futureExpiry.addingTimeInterval(1)), true, "credential parser detects expired credentials") && passed
+
+    return passed
+}
+
+func runClaudeCodeCredentialProviderTests() -> Bool {
+    do {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let validJSON = """
+        {"claudeAiOauth":{"accessToken":"valid-access-token","refreshToken":"unused-refresh-token","expiresAt":3000000}}
+        """
+        try validJSON.write(to: root.appendingPathComponent("credentials.json"), atomically: true, encoding: .utf8)
+        var passed = true
+        passed = expectEqual(
+            try? ClaudeCodeCredentialProvider(credentialDirectory: root, allowsKeychainLookup: false).accessToken(now: Date(timeIntervalSince1970: 1_000)),
+            "valid-access-token",
+            "credential provider returns unexpired CLI OAuth token"
+        ) && passed
+
+        let expiredJSON = """
+        {"claudeAiOauth":{"accessToken":"expired-access-token","refreshToken":"must-not-refresh","expiresAt":1000}}
+        """
+        try expiredJSON.write(to: root.appendingPathComponent("credentials.json"), atomically: true, encoding: .utf8)
+        let expiredToken = try? ClaudeCodeCredentialProvider(
+            credentialDirectory: root,
+            allowsKeychainLookup: false
+        ).accessToken(now: Date(timeIntervalSince1970: 2_000))
+        passed = expectEqual(expiredToken, nil, "credential provider skips expired CLI OAuth token without refreshing") && passed
+
+        return passed
+    } catch {
+        FileHandle.standardError.write(
+            Data("FAIL: credential provider test threw error \(error)\n".utf8)
+        )
+        return false
+    }
+}
+
+func runUsageProgressLevelTests() -> Bool {
+    var passed = true
+    passed = expectEqual(UsageProgressLevel.level(for: nil), .unavailable, "progress level treats missing percent as unavailable") && passed
+    passed = expectEqual(UsageProgressLevel.level(for: 49), .low, "progress level treats low usage as low") && passed
+    passed = expectEqual(UsageProgressLevel.level(for: 70), .elevated, "progress level treats 70 percent as elevated") && passed
+    passed = expectEqual(UsageProgressLevel.level(for: 90), .high, "progress level treats 90 percent as high") && passed
+    passed = expectEqual(UsageProgressLevel.level(for: 104), .high, "progress level treats over-limit usage as high") && passed
+    return passed
+}
+
+func runUsageDisplayFormatterTests() -> Bool {
+    let formatter = UsageDisplayFormatter()
+    let resetAt = Date(timeIntervalSince1970: 1_780_000_800)
+    let timeZone = TimeZone(secondsFromGMT: 8 * 60 * 60)!
+
+    var passed = true
+    passed = expectEqual(formatter.label(for: OfficialUsage(percent: nil, resetAt: resetAt), timeZone: timeZone), "--%", "display formatter shows missing percent") && passed
+    passed = expectEqual(formatter.label(for: OfficialUsage(percent: 49, resetAt: resetAt), timeZone: timeZone), "49%", "display formatter hides reset time at or below limit") && passed
+    passed = expectEqual(formatter.label(for: OfficialUsage(percent: 70, resetAt: resetAt), timeZone: timeZone), "70% 04:40", "display formatter shows reset time at elevated usage") && passed
+    passed = expectEqual(formatter.label(for: OfficialUsage(percent: 100, resetAt: resetAt), timeZone: timeZone), "100% 04:40", "display formatter shows reset time at exactly 100 percent") && passed
+    passed = expectEqual(formatter.label(for: OfficialUsage(percent: 104, resetAt: resetAt), timeZone: timeZone), "104% 04:40", "display formatter shows reset time over limit") && passed
+    let elevatedParts = formatter.parts(for: OfficialUsage(percent: 104, resetAt: resetAt), timeZone: timeZone)
+    passed = expectEqual(elevatedParts.percentText, "104%", "display formatter separates percent text") && passed
+    passed = expectEqual(elevatedParts.resetTimeText, "04:40", "display formatter separates reset time text") && passed
+    passed = expectEqual(elevatedParts.combinedText, "104% 04:40", "display formatter keeps combined text") && passed
+    let lowParts = formatter.parts(for: OfficialUsage(percent: 49, resetAt: resetAt), timeZone: timeZone)
+    passed = expectEqual(lowParts.percentText, "49%", "display formatter separates low percent text") && passed
+    passed = expectEqual(lowParts.resetTimeText, nil, "display formatter hides reset time in parts below elevated usage") && passed
+    return passed
+}
+
 let results = [
     runUsageEventTests(),
     runClaudeLogParserTests(),
     runLogDiscoveryTests(),
     runUsageAggregatorTests(),
-    runUsageServiceTests()
+    runUsageServiceTests(),
+    runOfficialUsageParserTests(),
+    runClaudeSessionKeyProviderTests(),
+    runClaudeCodeCredentialParserTests(),
+    runClaudeCodeCredentialProviderTests(),
+    runUsageProgressLevelTests(),
+    runUsageDisplayFormatterTests()
 ]
 
 if results.allSatisfy({ $0 }) {
